@@ -53,6 +53,7 @@
 #adm .a-f.off{border-color:var(--vino)}
 #adm .a-f.off img{opacity:.3;filter:grayscale(1)}
 #adm .a-f.off span{display:block}
+#adm .a-fw{display:flex;flex-direction:column;gap:4px;align-items:center}#adm .a-st{width:64px;padding:5px 2px;text-align:center;background:var(--pino);color:var(--crema);border:1px solid var(--linea);border-radius:6px;font:inherit;font-size:.85rem}#adm .a-st.ok{border-color:#8fd6a6}#adm .a-st.mal{border-color:var(--vino)}
 #adm .a-acc{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
 #adm .a-acc button{background:none;border:0;color:var(--oro2);text-decoration:underline;padding:4px 0;font-size:.88rem}
 #adm .a-acc button[hidden]{display:none}
@@ -94,9 +95,9 @@
   }
 
   /* ---------- escritura en la base de datos ---------- */
-  async function rest(metodo, consulta, cuerpo, prefer) {
+  async function rest(metodo, consulta, cuerpo, prefer, tabla) {
     const t = await token();
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/ocultos${consulta}`, {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/${tabla || "ocultos"}${consulta}`, {
       method: metodo,
       headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + t, "Content-Type": "application/json", Prefer: prefer || "return=minimal" },
       body: cuerpo ? JSON.stringify(cuerpo) : undefined
@@ -222,9 +223,10 @@
       <div class="a-in"><p class="a-ayuda" id="a-ayuda">Cargando…</p><div id="a-lista"></div><p class="a-vacio" id="a-vacio" hidden>No hay productos con ese filtro.</p></div>`;
     ov.querySelector("#a-tienda").onclick = cerrar;
     ov.querySelector("#a-salir").onclick = () => { salirSes(); pantallaLogin("Sesión cerrada."); };
+    let stockA = {}; try { stockA = await traerStock(); } catch (e) {}
     try { estado = await traerOcultos(); }
     catch (e) { ov.querySelector("#a-ayuda").textContent = "No se pudo leer el estado de la tienda (revisa la conexión y la configuración de Supabase)."; return; }
-    ov.querySelector("#a-ayuda").innerHTML = "Toca una <b>foto</b> para ocultar ese diseño (queda en rojo) y tócala otra vez para mostrarlo. El botón <b>Ocultar / Mostrar</b> controla el producto completo. Todo se guarda al instante.";
+    ov.querySelector("#a-ayuda").innerHTML = "Toca una <b>foto</b> para ocultar ese diseño (queda en rojo) y tócala otra vez para mostrarlo. El botón <b>Ocultar / Mostrar</b> controla el producto completo. Debajo de cada foto escribe cuántas <b>unidades quedan</b> (vacío = no mostrar stock). Todo se guarda al instante.";
     const chipsEl = ov.querySelector("#a-chips");
     [["todos", "Todos"], ["pub", "Publicados"], ["oc", "Ocultos"], ["fotos", "Con diseños ocultos"]].forEach(([k, t]) => {
       const b = el("button", null, t); b.dataset.f = k; b.setAttribute("aria-pressed", k === filtro);
@@ -245,7 +247,22 @@
         const b = el("button", "a-f", '<img alt="" loading="lazy"><span>AGOTADO</span>'); b.type = "button";
         poner(b.firstChild, f.th);
         b.onclick = () => cambiar([f.k], !estado.has(f.k));
-        cont.appendChild(b); c.fotos.push({ k: f.k, b, n: i + 1 });
+        const w = el("div", "a-fw"), inp = el("input", "a-st");
+        inp.type = "number"; inp.min = 0; inp.step = 1; inp.inputMode = "numeric"; inp.placeholder = "Stock"; inp.setAttribute("aria-label", `Stock del diseño ${i + 1} de ${p.nombre}`);
+        if (stockA[f.k] != null) inp.value = stockA[f.k];
+        inp.onkeydown = ev => { if (ev.key === "Enter") inp.blur(); };
+        inp.onchange = async () => {
+          const v = inp.value.trim(), n = Number(v);
+          if (v !== "" && (!Number.isInteger(n) || n < 0)) { inp.className = "a-st mal"; aviso("Escribe un número entero (0 o más), o deja vacío para no mostrar stock.", true); return; }
+          try {
+            if (v === "") await rest("DELETE", "?clave=in.(" + encodeURIComponent('"' + f.k + '"') + ")", null, null, "stock");
+            else await rest("POST", "?on_conflict=clave", [{ clave: f.k, cantidad: n }], "resolution=merge-duplicates,return=minimal", "stock");
+            const real = await traerStock();
+            if ((v === "" ? real[f.k] == null : real[f.k] === n)) { inp.className = "a-st ok"; aviso(v === "" ? "Stock quitado" : `Stock guardado: ${n}`); }
+            else { inp.className = "a-st mal"; aviso("No se guardó el stock. Revisa que entraste con la cuenta administradora.", true); }
+          } catch (x) { inp.className = "a-st mal"; aviso(x.message === "HTTP 404" ? "Falta crear la tabla stock en Supabase (corre stock.sql)." : "No se pudo guardar el stock (" + x.message + ").", true); }
+        };
+        w.append(b, inp); cont.appendChild(w); c.fotos.push({ k: f.k, b, n: i + 1 });
       });
       c.btn.onclick = () => cambiar([kProd(p.id)], !estado.has(kProd(p.id)));
       c.todas.onclick = () => cambiar(c.fotos.map(f => f.k).filter(k => estado.has(k)), false);
